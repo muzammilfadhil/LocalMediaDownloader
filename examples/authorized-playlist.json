@@ -1,0 +1,49 @@
+{
+  "title": "My Authorized Playlist",
+  "items": [
+    {
+      "title": "My own recording",
+      "author": "Me",
+      "duration": 60,
+      "variants": [
+        {
+          "label": "Preview · 240p",
+          "url": "https://example.invalid/preview.mp4",
+          "format": "mp4",
+          "bitrateKbps": 250,
+          "height": 240,
+          "isAudio": false,
+          "isPreview": true
+        },
+        {
+          "label": "720p",
+          "url": "https://example.invalid/video-720.mp4",
+          "format": "mp4",
+          "bitrateKbps": 1800,
+          "height": 720,
+          "isAudio": false
+        },
+        {
+          "label": "Audio · 128 kbps",
+          "url": "https://example.invalid/audio-128.m4a",
+          "format": "m4a",
+          "bitrateKbps": 128,
+          "isAudio": true
+        }
+      ]
+    },
+    {
+      "title": "My second recording",
+      "duration": 30,
+      "variants": [
+        {
+          "label": "Original",
+          "url": "https://example.invalid/second.mp4",
+          "format": "mp4",
+          "bytes": 12000000,
+          "isAudio": false
+        }
+      ]
+    }
+  ]
+}
