@@ -254,9 +254,9 @@ struct SettingsView: View {
                 Text("Session-only credentials, not saved. APIs supply metadata, not downloadable music or video.").font(.caption).foregroundStyle(.secondary)
             }
             Section("About") {
-                LabeledContent("App","Local Media Downloader - Mudil")
-                LabeledContent("Version","0.1.0")
-                LabeledContent("Engine","Rust + SwiftUI")
+                LabeledContent("App", value: "Local Media Downloader - Mudil")
+                LabeledContent("Version", value: "0.1.0")
+                LabeledContent("Engine", value: "Rust + SwiftUI")
                 Text("No ads, telemetry, remote downloader, or personal backend. Internet is required for source URLs.")
             }
         }.navigationTitle("Settings")
