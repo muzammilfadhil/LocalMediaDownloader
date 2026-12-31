@@ -62,6 +62,9 @@ jobs:
           fi
           xcodegen --version
 
+      - name: Test Native Metadata Import
+        run: bash scripts/test-metadata.sh
+
       - name: Build Unsigned IPA
         run: bash scripts/build-ipa.sh
 

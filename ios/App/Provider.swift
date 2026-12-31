@@ -1,26 +1,55 @@
 import Foundation
+import UniformTypeIdentifiers
 
 enum Provider {
     static let mediaExtensions: Set<String> = ["mp4","mov","m4v","m4a","aac","mp3","wav","flac","webm","ogg","opus","jpg","jpeg","png","heic","gif"]
+    private static let playlistExtensions: Set<String> = ["m3u", "m3u8", "mpd"]
+    private static let playlistTypes: Set<String> = ["application/dash+xml", "application/vnd.apple.mpegurl", "application/x-mpegurl", "audio/mpegurl", "audio/x-mpegurl", "video/mpegurl", "video/x-mpegurl"]
     // Only explicit HTTPS media URLs supplied by an authorized user, never extract protected streams.
     static func validateDirect(_ u: URL) throws {
-        guard Platform.detect(u) == .direct else {
+        let platform = Platform.detect(u)
+        if platform == .platformMedia {
+            throw ToolError.message("Platform delivery links are unsupported. Import a file you have permission to use.")
+        }
+        guard platform == .direct else {
             throw ToolError.message("Provide an authorized direct HTTPS media URL, not a platform page.")
         }
+        guard !playlistExtensions.contains(u.pathExtension.lowercased()) else {
+            throw ToolError.message("Streaming playlists are unsupported. Provide a complete media file.")
+        }
+    }
+
+    @discardableResult
+    static func validateMediaResponse(_ response: URLResponse?) throws -> HTTPURLResponse {
+        guard let http = response as? HTTPURLResponse, let final = http.url, (200...299).contains(http.statusCode) else {
+            throw ToolError.message("The server did not return a media file.")
+        }
+        try validateDirect(final)
+        let mime = http.mimeType?.lowercased() ?? ""
+        guard !playlistTypes.contains(mime) else {
+            throw ToolError.message("Streaming playlists are unsupported. Provide a complete media file.")
+        }
+        guard mime.isEmpty || mime == "application/octet-stream" || mime.hasPrefix("video/") ||
+              mime.hasPrefix("audio/") || mime.hasPrefix("image/") else {
+            throw ToolError.message("The server returned \(mime) instead of media.")
+        }
+        return http
     }
     static func direct(_ u: URL) async throws -> MediaCollection {
         try validateDirect(u)
         var req = URLRequest(url: u, timeoutInterval: 15)
         req.httpMethod = "HEAD"
         let result = try? await URLSession.shared.data(for: req)
-        let response = result?.1 as? HTTPURLResponse
-        if let final = response?.url { try validateDirect(final) }
+        let head = result?.1 as? HTTPURLResponse
+        if let final = head?.url { try validateDirect(final) }
+        var response: HTTPURLResponse?
+        if let head, (200...299).contains(head.statusCode) { response = try validateMediaResponse(head) }
+        let inferred = (response?.mimeType).flatMap { UTType(mimeType: $0)?.preferredFilenameExtension }
+        let extensions = [response?.url?.pathExtension, u.pathExtension, inferred]
+        guard let format = extensions.compactMap({ $0?.lowercased() }).first(where: mediaExtensions.contains) else {
+            throw ToolError.message("Unknown media type. Use a direct media file or an authorized manifest.")
+        }
         let mime = response?.mimeType?.lowercased() ?? ""
-        let ext = u.pathExtension.lowercased()
-        if mime == "text/html" { throw ToolError.message("This is a webpage, not a media file.") }
-        let inferred = mime.hasPrefix("video/") ? "mp4" : mime.hasPrefix("audio/") ? "m4a" : mime == "image/jpeg" ? "jpg" : mime == "image/png" ? "png" : ""
-        let format = mediaExtensions.contains(ext) ? ext : inferred
-        guard !format.isEmpty else { throw ToolError.message("Unknown media type. Use a direct media file or an authorized manifest.") }
         let length = response?.expectedContentLength ?? -1
         let audio = mime.hasPrefix("audio/") || ["mp3","m4a","wav","aac","flac","ogg","opus"].contains(format)
         let name = u.deletingPathExtension().lastPathComponent.removingPercentEncoding ?? "Media"
@@ -28,7 +57,7 @@ enum Provider {
         return MediaCollection(title: name, items: [MediaItem(title: name, author: nil, duration: nil, sourceURL: u, variants: [v])])
     }
     static func readManifest(_ data: Data) throws -> MediaCollection {
-        guard data.count <= 4_000_000 else { throw ToolError.message("Manifest too large.") }
+        guard data.count <= MetadataImport.limit else { throw ToolError.message("Manifest too large.") }
         let list = try JSONDecoder().decode(MediaCollection.self, from: data)
         guard !list.items.isEmpty, list.items.count <= 1000 else { throw ToolError.message("Manifest must contain 1–1000 items.") }
         for item in list.items {
@@ -49,7 +78,8 @@ enum Provider {
         if let bearer { req.setValue("Bearer \(bearer)", forHTTPHeaderField: "Authorization") }
         let (data, res) = try await URLSession.shared.data(for: req)
         guard let h = res as? HTTPURLResponse, (200..<300).contains(h.statusCode) else {
-            throw ToolError.message("Platform API access failed. Check token, permissions, and API quota.")
+            let status = (res as? HTTPURLResponse).map { " (HTTP \($0.statusCode))" } ?? ""
+            throw ToolError.message("Platform API access failed\(status). Check credentials, account access, and quota.")
         }
         guard let obj = try JSONSerialization.jsonObject(with: data) as? [String: Any] else { throw ToolError.message("Invalid API response.") }
         return obj
@@ -102,17 +132,32 @@ enum Provider {
               ["track","playlist","album"].contains(kind) else { throw ToolError.message("Unsupported Spotify link.") }
         let base = "https://api.spotify.com/v1/" + kind + "s/" + id
         let obj = try await json(base,bearer:token)
-        if kind == "track", let item = spotifyTrack(obj) { return MediaCollection(title:item.title,items:[item]) }
+        if kind == "track" {
+            guard let item = spotifyTrack(obj) else { throw ToolError.message("Spotify track metadata is unavailable.") }
+            return MediaCollection(title: item.title, items: [item])
+        }
         let title = obj["name"] as? String ?? "Spotify collection"
-        var page = (obj["items"] as? [String:Any]) ?? (obj["tracks"] as? [String:Any]) ?? [:]
+        var firstPage = (obj["items"] as? [String:Any]) ?? (obj["tracks"] as? [String:Any])
+        if firstPage == nil, kind == "playlist" {
+            firstPage = try await json(base + "/items", bearer: token)
+        }
+        guard var page = firstPage, page["items"] is [Any] else {
+            throw ToolError.message("Spotify collection items are unavailable for this account or token.")
+        }
         var items: [MediaItem] = []
         var pages = 0
-        while pages < 30 {
-            for row in page["items"] as? [[String:Any]] ?? [] {
+        while pages < 30, items.count < 1000 {
+            let rows = (page["items"] as? [Any]) ?? []
+            for case let row as [String: Any] in rows {
                 let track = (row["track"] as? [String:Any]) ?? (row["item"] as? [String:Any]) ?? row
                 if let item = spotifyTrack(track) { items.append(item) }
             }
-            guard let next = page["next"] as? String, let nextURL = URL(string:next), nextURL.scheme == "https", nextURL.host == "api.spotify.com" else { break }
+            let collectionPath = "/v1/\(kind)s/\(id)"
+            guard let next = page["next"] as? String, let nextURL = URL(string: next),
+                  nextURL.scheme == "https", nextURL.host == "api.spotify.com", nextURL.port == nil,
+                  nextURL.user == nil, nextURL.password == nil,
+                  [collectionPath + "/items", collectionPath + "/tracks"].contains(nextURL.path) else { break }
+            guard pages < 29, items.count < 1000 else { break }
             page = try await json(next,bearer:token)
             pages += 1
         }
@@ -127,6 +172,7 @@ enum Provider {
         case .instagram, .tiktok:
             let title = Platform.detect(url).title
             return MediaCollection(title:title,items:[MediaItem(title:title + " link",author:nil,duration:nil,sourceURL:url,variants:[])])
+        case .platformMedia: throw ToolError.message("Platform delivery links are unsupported. Import an authorized local file.")
         case .invalid: throw ToolError.message("Use a valid HTTPS URL.")
         }
     }

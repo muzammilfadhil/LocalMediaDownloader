@@ -1,7 +1,7 @@
 import Foundation
 
 enum Platform: UInt32, Codable {
-    case invalid = 0, direct, youtube, spotify, tiktok, instagram
+    case invalid = 0, direct, youtube, spotify, tiktok, instagram, platformMedia
     var title: String {
         switch self {
         case .invalid: return "Invalid link"
@@ -10,6 +10,7 @@ enum Platform: UInt32, Codable {
         case .spotify: return "Spotify"
         case .tiktok: return "TikTok"
         case .instagram: return "Instagram"
+        case .platformMedia: return "Platform-hosted media"
         }
     }
     static func detect(_ url: URL) -> Platform {
@@ -36,6 +37,15 @@ struct MediaVariant: Codable, Identifiable, Hashable {
         guard let duration, duration.isFinite, duration > 0, duration < 1e9,
               let bitrateKbps, bitrateKbps > 0 else { return nil }
         return Int64(clamping: mudlo_estimate_bytes(UInt64(duration * 1000), UInt64(bitrateKbps)))
+    }
+
+    var qualityDescription: String {
+        var details = [label, format.uppercased()]
+        if let height, height > 0, !label.contains("\(height)p") { details.append("\(height)p") }
+        if let bitrateKbps, bitrateKbps > 0, !label.contains("\(bitrateKbps) kbps") {
+            details.append("\(bitrateKbps) kbps")
+        }
+        return details.joined(separator: " · ")
     }
 }
 

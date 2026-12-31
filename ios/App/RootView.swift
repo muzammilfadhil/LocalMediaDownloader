@@ -28,6 +28,8 @@ struct RootView: View {
 }
 
 struct AnalyzeView: View {
+    private static let importTypes: [UTType] = [.json, .movie, .video, .audio, .image] +
+        ["spotdl", "xz"].compactMap { UTType(filenameExtension: $0) }
     @ObservedObject var settings: SettingsModel
     @EnvironmentObject var manager: DownloadManager
     @AppStorage("defaultFolder") private var defaultFolder = "Downloads"
@@ -61,8 +63,8 @@ struct AnalyzeView: View {
                     Spacer()
                     Button { analyze() } label: { if busy { ProgressView() } else { Text("Analyze").fontWeight(.semibold) } }.disabled(busy || link.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty)
                 }
-                Button { importing = true } label: { Label("Import media or playlist manifest",systemImage:"square.and.arrow.down") }
-            } header: { Text("Media source") } footer: { Text("Direct authorized media, local files, or batch JSON manifests. Platform links show metadata where available.") }
+                Button { importing = true } label: { Label("Import media or collection",systemImage:"square.and.arrow.down") }
+            } header: { Text("Media source") } footer: { Text("Use an authorized HTTPS media file or import local media, a JSON manifest, or a metadata export.") }
             if let list = collection {
                 Section {
                     HStack {
@@ -70,7 +72,7 @@ struct AnalyzeView: View {
                         Spacer()
                         Text("\(list.items.count) items").foregroundStyle(.secondary).font(.caption)
                     }
-                    if list.items.contains(where:{ !$0.variants.isEmpty }) {
+                    if list.items.contains(where: { $0.variants.contains { $0.isPreview != true } }) {
                         HStack {
                             Button("Select all") { selected = Set(list.items.filter { !$0.variants.filter { $0.isPreview != true }.isEmpty }.map(\.id)) }
                             Spacer()
@@ -94,16 +96,19 @@ struct AnalyzeView: View {
                             let variants = item.variants.filter { $0.isPreview != true }
                             if !variants.isEmpty {
                                 Picker("Quality / format",selection:Binding(get:{ choices[item.id] ?? variants[0].id },set:{ choices[item.id] = $0 })) {
-                                    ForEach(variants) { v in Text("\(v.label) · \(v.format.uppercased()) · \(sizeText(v.estimatedSize(duration:item.duration)))").tag(v.id) }
+                                    ForEach(variants) { v in Text("\(v.qualityDescription) · \(sizeText(v.estimatedSize(duration:item.duration)))").tag(v.id) }
                                 }
                             } else {
-                                Text("Metadata only. No downloadable file provided.").font(.caption).foregroundStyle(.secondary)
+                                Text(item.variants.isEmpty ? "Metadata only. Import authorized media to save a file." : "Preview only. No permanent variant supplied.")
+                                    .font(.caption).foregroundStyle(.secondary)
                             }
                             HStack {
                                 if let preview = previewVariant(item) {
                                     Button("Temporary preview") { makePreview(preview) }.buttonStyle(.borderless).disabled(!permitted || previewLoading)
                                 }
-                                if let u = item.sourceURL { Link("Open source",destination:u).font(.caption) }
+                                if let u = item.sourceURL, ![.invalid, .platformMedia].contains(Platform.detect(u)) {
+                                    Link("Open source",destination:u).font(.caption)
+                                }
                             }
                         }.padding(.vertical,3)
                     }
@@ -129,14 +134,13 @@ struct AnalyzeView: View {
             if previewLoading { Section { ProgressView("Preparing preview…") } }
         }
         .navigationTitle("Local Downloader")
-        .fileImporter(isPresented:$importing,allowedContentTypes:[.json,.movie,.video,.audio,.image],allowsMultipleSelection:false) { result in
+        .fileImporter(isPresented:$importing,allowedContentTypes:Self.importTypes,allowsMultipleSelection:false) { result in
             do {
                 guard let url = try result.get().first else { return }
                 let access = url.startAccessingSecurityScopedResource()
                 defer { if access { url.stopAccessingSecurityScopedResource() } }
-                if url.pathExtension.lowercased() == "json" {
-                    let data = try Data(contentsOf:url)
-                    apply(try Provider.readManifest(data))
+                if ["json", "spotdl", "xz"].contains(url.pathExtension.lowercased()) {
+                    apply(try MetadataImport.read(url))
                 } else {
                     let target = try Storage.folderURL(defaultFolder)
                     let out = Storage.uniqueFile(in:target,title:url.deletingPathExtension().lastPathComponent,ext:url.pathExtension)

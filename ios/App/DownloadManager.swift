@@ -126,14 +126,7 @@ final class DownloadManager: NSObject, ObservableObject, URLSessionDownloadDeleg
         // The URLSession-provided temporary location is valid only during this callback.
         let staged = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         do {
-            guard let response = downloadTask.response as? HTTPURLResponse, (200...299).contains(response.statusCode),
-                  let final = response.url, Platform.detect(final) == .direct else {
-                throw ToolError.message("The server did not return an authorized direct file.")
-            }
-            let mime = response.mimeType?.lowercased() ?? ""
-            guard mime.hasPrefix("video/") || mime.hasPrefix("audio/") || mime.hasPrefix("image/") || mime == "application/octet-stream" || mime.isEmpty else {
-                throw ToolError.message("Unexpected response format: " + mime)
-            }
+            try Provider.validateMediaResponse(downloadTask.response)
             try FileManager.default.moveItem(at:location,to:staged)
             Task { @MainActor in
                 defer { try? FileManager.default.removeItem(at:staged) }

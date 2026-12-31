@@ -6,12 +6,7 @@ enum MediaTools {
         try Provider.validateDirect(variant.url)
         let (temp, response) = try await URLSession.shared.download(from:variant.url)
         defer { try? FileManager.default.removeItem(at:temp) }
-        guard let r = response as? HTTPURLResponse, (200...299).contains(r.statusCode),
-              let url = r.url, Platform.detect(url) == .direct else { throw ToolError.message("Preview unavailable.") }
-        let mime = r.mimeType?.lowercased() ?? ""
-        guard mime.hasPrefix("video/") || mime.hasPrefix("audio/") || mime.hasPrefix("image/") || mime == "application/octet-stream" else {
-            throw ToolError.message("Preview is not a media file.")
-        }
+        try Provider.validateMediaResponse(response)
         let u = Storage.previews.appendingPathComponent(UUID().uuidString).appendingPathExtension(variant.format)
         try FileManager.default.moveItem(at:temp,to:u)
         return u
